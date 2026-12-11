@@ -1,0 +1,26 @@
+.DS_Store
+.idea/
+*.iml
+
+# Local build output and machine-specific files
+android/build/
+android/build-plain/
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/keys/
+*.apk
+*.keystore
+*.jks
+
+# Personal notes / exported memories / backups
+backups/
+memory/
+CLAUDE_MEMORY.md
+
+# Large speech models (bundled inside the release APK, too large for git)
+android/assets/asr/
+android/assets/model.zip
+android/assets/tts/
+android/assets/voice/
+android/assets/kws/

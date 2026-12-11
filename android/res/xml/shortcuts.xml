@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="ask"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/shortcut_ask"
+        android:shortcutLongLabel="@string/shortcut_ask_long"
+        android:icon="@drawable/ic_spark_brand">
+        <intent
+            android:action="com.deepseek.assist.SHOW"
+            android:targetPackage="com.deepseek.assist"
+            android:targetClass="com.deepseek.assist.AssistActivity">
+            <extra android:name="mode" android:value="voice"/>
+        </intent>
+        <categories android:name="android.shortcut.conversation"/>
+    </shortcut>
+    <shortcut
+        android:shortcutId="type"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/shortcut_type"
+        android:shortcutLongLabel="@string/shortcut_type_long"
+        android:icon="@drawable/ic_spark_brand">
+        <intent
+            android:action="com.deepseek.assist.SHOW"
+            android:targetPackage="com.deepseek.assist"
+            android:targetClass="com.deepseek.assist.AssistActivity">
+            <extra android:name="mode" android:value="text"/>
+        </intent>
+        <categories android:name="android.shortcut.conversation"/>
+    </shortcut>
+</shortcuts>

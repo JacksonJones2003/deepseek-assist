@@ -1,0 +1,502 @@
+diff --git a/extensions/extension/src/main/java/app/originisland/extension/AppleMusicCardPatch.java b/extensions/extension/src/main/java/app/originisland/extension/AppleMusicCardPatch.java
+index 3b0083b..c941164 100644
+--- a/extensions/extension/src/main/java/app/originisland/extension/AppleMusicCardPatch.java
++++ b/extensions/extension/src/main/java/app/originisland/extension/AppleMusicCardPatch.java
+@@ -93,6 +93,11 @@ public final class AppleMusicCardPatch {
+      */
+     private static final String JOVI_STAND_IN_PACKAGE = "com.tencent.qqmusic";
+ 
++    /**
++     * DeepSeek Assist, which asks for songs by voice and needs its own browser connection.
++     */
++    private static final String DEEPSEEK_PACKAGE = "com.deepseek.assist";
++
+     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
+     private static final ExecutorService lyricsLoader = Executors.newSingleThreadExecutor();
+     private static final Runnable publishTask = AppleMusicCardPatch::publishLastMetadata;
+@@ -142,6 +147,10 @@ public final class AppleMusicCardPatch {
+             // The voice request receiver, starting the player for a song asked for by voice.
+             return new MediaBrowserService.BrowserRoot(BROWSER_ROOT_ID, null);
+         }
++        if (DEEPSEEK_PACKAGE.equals(clientPackageName)) {
++            Log.i(TAG, "DeepSeek connected");
++            return new MediaBrowserService.BrowserRoot(BROWSER_ROOT_ID, null);
++        }
+         if (JOVI_STAND_IN_PACKAGE.equals(clientPackageName)) {
+             // The app that takes the songs Jovi is asked for by voice, and has them played here.
+             Log.i(TAG, "Jovi stand-in connected");
+diff --git a/extensions/extension/src/main/java/app/originisland/extension/AppleMusicVoiceRequestReceiver.java b/extensions/extension/src/main/java/app/originisland/extension/AppleMusicVoiceRequestReceiver.java
+index 8aadb1d..659ac0d 100644
+--- a/extensions/extension/src/main/java/app/originisland/extension/AppleMusicVoiceRequestReceiver.java
++++ b/extensions/extension/src/main/java/app/originisland/extension/AppleMusicVoiceRequestReceiver.java
+@@ -7,13 +7,18 @@ import android.content.Intent;
+ import android.media.browse.MediaBrowser;
+ import android.media.session.MediaController;
+ import android.media.session.MediaSession;
++import android.media.session.PlaybackState;
+ import android.os.Build;
+ import android.os.Bundle;
+ import android.os.Handler;
+ import android.os.Looper;
++import android.os.Parcelable;
+ import android.provider.MediaStore;
+ import android.util.Log;
+ 
++import java.util.List;
++import java.util.Locale;
++
+ /**
+  * Plays a song asked for by voice, which the app that takes the requests of Jovi sends here.
+  *
+@@ -31,10 +36,89 @@ public final class AppleMusicVoiceRequestReceiver extends BroadcastReceiver {
+      */
+     private static final String JOVI_STAND_IN_PACKAGE = "com.tencent.qqmusic";
+ 
++    /**
++     * DeepSeek Assist, which sends its voice requests for songs here.
++     */
++    private static final String DEEPSEEK_PACKAGE = "com.deepseek.assist";
++
+     private static final String EXTRA_QUERY = "query";
+     private static final String EXTRA_TITLE = "title";
+     private static final String EXTRA_ARTIST = "artist";
+ 
++    /**
++     * The catalogue id of a song to put in the queue, the trackId Apple's search gives.
++     */
++    private static final String EXTRA_TRACK_ID = "trackId";
++
++    private static final String COMMAND_PLAY_NEXT = "play_next";
++    private static final String COMMAND_ADD_TO_QUEUE = "add_to_queue";
++    private static final String COMMAND_REMOVE_FROM_QUEUE = "remove_from_queue";
++    private static final String COMMAND_CLEAR_QUEUE = "clear_queue";
++
++    /**
++     * What the app's queue sends to take a song out (by the id the player gives each song in the
++     * queue), and what its Clear button sends to empty the songs put in the queue.
++     */
++    private static final String COMMAND_REMOVE_QUEUE_ITEM = "com.apple.android.music.playback.command.REMOVE_QUEUE_ITEM";
++    private static final String ARGUMENT_QUEUE_ID = "com.apple.android.music.playback.command.ARGUMENT_PLAYBACK_QUEUE_ID";
++    private static final String ACTION_CLEAR_QUEUE_SECTION =
++            "com.apple.android.music.playback.action.ACTION_CLEAR_QUEUE_SECTION";
++
++    /**
++     * Kept by the player with each song in the queue of the session.
++     */
++    private static final String METADATA_KEY_ITEM_QUEUE_ID = "com.apple.android.music.playback.metadata.ITEM_QUEUE_ID";
++    private static final String METADATA_KEY_IS_IN_QUEUE_SECTION =
++            "com.apple.android.music.playback.metadata.METADATA_KEY_IS_IN_QUEUE_SECTION";
++
++    /**
++     * Taking songs out needs no lookup, so it shows in the queue quickly.
++     */
++    private static final long QUEUE_REMOVE_WAIT_MS = 5000;
++
++    /**
++     * What Play Next in the app sends to the player, with the songs and where they go.
++     */
++    private static final String COMMAND_ADD_QUEUE_ITEMS = "com.apple.android.music.playback.command.ADD_QUEUE_ITEMS";
++    private static final String ARGUMENT_QUEUE_ITEM_PROVIDER =
++            "com.apple.android.music.playback.command.ARGUMENT_PLAYBACK_QUEUE_ITEM_PROVIDER";
++    private static final String ARGUMENT_QUEUE_INSERTION_TYPE =
++            "com.apple.android.music.playback.command.ARGUMENT_PLAYBACK_QUEUE_INSERTION_TYPE";
++    private static final String EXTRA_CAN_ADD_TO_QUEUE_SECTION =
++            "com.apple.android.music.playback.playbackstate.EXTRA_CAN_ADD_TO_QUEUE_SECTION";
++    private static final String EVENT_QUEUE_ITEMS_ADDED = "com.apple.android.music.playback.event.QUEUE_ITEMS_ADDED";
++    private static final String EVENT_EXTRA_INSERTION_TYPE =
++            "com.apple.android.music.playback.event.EXTRA_QUEUE_INSERTION_TYPE";
++    private static final String STORE_PROVIDER_BUILDER =
++            "com.apple.android.music.playback.queue.StorePlaybackQueueItemProvider$Builder";
++
++    /**
++     * PlaybackQueueInsertionType.INSERTION_TYPE_AFTER_CURRENT_ITEM, what Play Next uses.
++     */
++    private static final int INSERTION_AFTER_CURRENT_ITEM = 3;
++
++    /**
++     * PlaybackQueueInsertionType.INSERTION_TYPE_AT_END_OF_QUEUE_SECTION: after the songs already
++     * put in the queue, before the rest of the album or playlist, or right after the song that
++     * plays when nothing was put there.
++     */
++    private static final int INSERTION_AT_END_OF_QUEUE_SECTION = 10;
++
++    /**
++     * Answers to a queue request sent as an ordered broadcast. An app that is sent nothing back
++     * (the initial code, 0) has an Apple Music that does not take queue requests.
++     */
++    private static final int QUEUE_RESULT_QUEUED = 1;
++    private static final int QUEUE_RESULT_NOT_SEEN = 2;
++    private static final int QUEUE_RESULT_FAILED = 3;
++
++    /**
++     * The player looks the song up in the catalogue before it is in the queue. Well within the
++     * time the system gives a receiver of a foreground broadcast.
++     */
++    private static final long QUEUE_WAIT_MS = 7000;
++    private static final long QUEUE_POLL_MS = 250;
++
+     private static final String PLAYBACK_SERVICE = "com.apple.android.music.player.MediaPlaybackService";
+     private static final long CONNECT_TIMEOUT_MS = 8000;
+ 
+@@ -42,12 +126,25 @@ public final class AppleMusicVoiceRequestReceiver extends BroadcastReceiver {
+ 
+     @Override
+     public void onReceive(Context context, Intent intent) {
++        String sender = getSentFromPackage();
+         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+-                || !JOVI_STAND_IN_PACKAGE.equals(getSentFromPackage())) {
+-            Log.w(TAG, "Voice request from an app that is not the Jovi stand-in, ignored");
++                || (!JOVI_STAND_IN_PACKAGE.equals(sender) && !DEEPSEEK_PACKAGE.equals(sender))) {
++            Log.w(TAG, "Voice request from an app that is not the Jovi stand-in or DeepSeek, ignored");
+             return;
+         }
+         String command = intent.getStringExtra("command");
++        if (COMMAND_PLAY_NEXT.equals(command) || COMMAND_ADD_TO_QUEUE.equals(command)) {
++            addToQueue(intent, COMMAND_PLAY_NEXT.equals(command));
++            return;
++        }
++        if (COMMAND_REMOVE_FROM_QUEUE.equals(command)) {
++            removeFromQueue(intent);
++            return;
++        }
++        if (COMMAND_CLEAR_QUEUE.equals(command)) {
++            clearQueue();
++            return;
++        }
+         if (command != null) {
+             MediaSession session = AppleMusicCardPatch.getSession();
+             if (session == null) {
+@@ -135,4 +232,333 @@ public final class AppleMusicVoiceRequestReceiver extends BroadcastReceiver {
+         browser[0].connect();
+         mainHandler.postDelayed(giveUp, CONNECT_TIMEOUT_MS);
+     }
++
++    /**
++     * Puts a song of the catalogue in the queue of the player the way Play Next in the app does:
++     * right after the song that plays, or after the songs already put in the queue. Apps outside
++     * can not do this, since the player only takes the songs as an object of its own.
++     *
++     * Sent as an ordered broadcast, the request is answered once the song is in the queue.
++     */
++    private void addToQueue(Intent intent, boolean next) {
++        boolean ordered = isOrderedBroadcast();
++        String trackId = intent.getStringExtra(EXTRA_TRACK_ID);
++        String title = intent.getStringExtra(EXTRA_TITLE);
++        trackId = trackId == null ? "" : trackId.trim();
++        if (!trackId.matches("\\d+")) {
++            Log.w(TAG, "Queue request without a catalogue id, ignored");
++            answer(ordered, QUEUE_RESULT_FAILED, "no catalogue id");
++            return;
++        }
++        MediaSession session = AppleMusicCardPatch.getSession();
++        if (session == null) {
++            Log.w(TAG, "Queue request while the player is not running");
++            answer(ordered, QUEUE_RESULT_FAILED, "player not running");
++            return;
++        }
++
++        Parcelable provider;
++        try {
++            Class<?> builder = Class.forName(STORE_PROVIDER_BUILDER, true,
++                    AppleMusicVoiceRequestReceiver.class.getClassLoader());
++            Object songs = builder.getConstructor(String[].class).newInstance((Object) new String[]{trackId});
++            provider = (Parcelable) builder.getMethod("build").invoke(songs);
++        } catch (Throwable t) {
++            Log.e(TAG, "Could not make the songs for the queue", t);
++            answer(ordered, QUEUE_RESULT_FAILED, "no queue item: " + t);
++            return;
++        }
++        MediaController controller = session.getController();
++        // The player drops songs for the end of the queue section while that section is empty
++        // (nothing put in the queue yet); then right after the song that plays is the same place.
++        // The app's own swipe to queue a song decides it the same way.
++        Bundle sessionExtras = controller.getExtras();
++        boolean canAddToSection = sessionExtras != null && sessionExtras.getBoolean(EXTRA_CAN_ADD_TO_QUEUE_SECTION, false);
++        int insertionType = next || !canAddToSection ? INSERTION_AFTER_CURRENT_ITEM : INSERTION_AT_END_OF_QUEUE_SECTION;
++        Bundle args = new Bundle();
++        args.putParcelable(ARGUMENT_QUEUE_ITEM_PROVIDER, provider);
++        args.putInt(ARGUMENT_QUEUE_INSERTION_TYPE, insertionType);
++
++        String key = matchKey(title);
++        int matchingBefore = countMatching(controller.getQueue(), key);
++        int sizeBefore = sizeOf(controller.getQueue());
++
++        PendingResult pending = goAsync();
++        boolean[] done = {false};
++        MediaController.Callback[] callback = {null};
++        Runnable[] check = {null};
++        Runnable giveUp = () -> {
++            if (done[0]) {
++                return;
++            }
++            done[0] = true;
++            controller.unregisterCallback(callback[0]);
++            mainHandler.removeCallbacks(check[0]);
++            Log.w(TAG, "The song for the queue did not show up in it");
++            finish(pending, ordered, QUEUE_RESULT_NOT_SEEN, "not seen in the queue");
++        };
++        check[0] = () -> {
++            if (done[0]) {
++                return;
++            }
++            List<MediaSession.QueueItem> queue = controller.getQueue();
++            boolean added = key.isEmpty() ? sizeOf(queue) > sizeBefore : countMatching(queue, key) > matchingBefore;
++            if (!added) {
++                mainHandler.postDelayed(check[0], QUEUE_POLL_MS);
++                return;
++            }
++            done[0] = true;
++            controller.unregisterCallback(callback[0]);
++            mainHandler.removeCallbacks(giveUp);
++            String where = placeOf(queue, controller.getPlaybackState(), key);
++            Log.i(TAG, "Song put in the queue " + where);
++            finish(pending, ordered, QUEUE_RESULT_QUEUED, where);
++        };
++        callback[0] = new MediaController.Callback() {
++            @Override
++            public void onQueueChanged(List<MediaSession.QueueItem> queue) {
++                mainHandler.removeCallbacks(check[0]);
++                check[0].run();
++            }
++
++            // Songs added after the current one don't change the session's queue until the song
++            // changes; the player says it added them with this event instead.
++            @Override
++            public void onSessionEvent(String event, Bundle extras) {
++                if (done[0] || !EVENT_QUEUE_ITEMS_ADDED.equals(event)) {
++                    return;
++                }
++                int type = extras == null ? -1 : extras.getInt(EVENT_EXTRA_INSERTION_TYPE, -1);
++                if (type != -1 && type != insertionType) {
++                    return;
++                }
++                done[0] = true;
++                controller.unregisterCallback(callback[0]);
++                mainHandler.removeCallbacks(check[0]);
++                mainHandler.removeCallbacks(giveUp);
++                Log.i(TAG, "Song put in the queue (insertion type " + type + ")");
++                finish(pending, ordered, QUEUE_RESULT_QUEUED, "added, type " + type);
++            }
++        };
++        controller.registerCallback(callback[0], mainHandler);
++        mainHandler.postDelayed(check[0], QUEUE_POLL_MS);
++        mainHandler.postDelayed(giveUp, QUEUE_WAIT_MS);
++
++        Log.i(TAG, (next ? "Playing next: " : "Adding to the queue: ") + trackId + ", insertion type " + insertionType);
++        controller.sendCommand(COMMAND_ADD_QUEUE_ITEMS, args, null);
++    }
++
++    private void answer(boolean ordered, int code, String data) {
++        if (ordered) {
++            setResult(code, data, null);
++        }
++    }
++
++    private static void finish(PendingResult pending, boolean ordered, int code, String data) {
++        if (ordered) {
++            pending.setResult(code, data, null);
++        }
++        pending.finish();
++    }
++
++    private static int sizeOf(List<MediaSession.QueueItem> queue) {
++        return queue == null ? 0 : queue.size();
++    }
++
++    private static int countMatching(List<MediaSession.QueueItem> queue, String key) {
++        int count = 0;
++        if (queue != null && !key.isEmpty()) {
++            for (MediaSession.QueueItem item : queue) {
++                if (key.equals(matchKey(item.getDescription().getTitle()))) {
++                    count++;
++                }
++            }
++        }
++        return count;
++    }
++
++    /**
++     * Takes a song out of the queue of the player, the first one with the title after the song
++     * that plays (one put in the queue before one of the album or playlist). Answered once it is
++     * gone from the queue.
++     */
++    private void removeFromQueue(Intent intent) {
++        boolean ordered = isOrderedBroadcast();
++        String key = matchKey(intent.getStringExtra(EXTRA_TITLE));
++        MediaSession session = AppleMusicCardPatch.getSession();
++        if (key.isEmpty() || session == null) {
++            Log.w(TAG, "Request to take a song out of the queue without a title or a player, ignored");
++            answer(ordered, QUEUE_RESULT_FAILED, key.isEmpty() ? "no title" : "player not running");
++            return;
++        }
++        MediaController controller = session.getController();
++        List<MediaSession.QueueItem> queue = controller.getQueue();
++        int playing = playingIndex(queue, controller.getPlaybackState());
++        MediaSession.QueueItem target = null;
++        for (int i = playing + 1; queue != null && i < queue.size(); i++) {
++            MediaSession.QueueItem item = queue.get(i);
++            if (key.equals(matchKey(item.getDescription().getTitle()))
++                    && (target == null || (inQueueSection(item) && !inQueueSection(target)))) {
++                target = item;
++            }
++        }
++        long queueId = target == null ? -1 : queueIdOf(target);
++        if (queueId < 0) {
++            Log.w(TAG, "The song to take out is not in the queue");
++            answer(ordered, QUEUE_RESULT_FAILED, target == null ? "not in the queue" : "no queue id");
++            return;
++        }
++        Bundle args = new Bundle();
++        args.putLong(ARGUMENT_QUEUE_ID, queueId);
++        awaitQueue(controller, ordered, current -> {
++            for (MediaSession.QueueItem item : current) {
++                if (queueIdOf(item) == queueId) {
++                    return null;
++                }
++            }
++            return "removed";
++        });
++        Log.i(TAG, "Taking out of the queue: " + queueId);
++        controller.sendCommand(COMMAND_REMOVE_QUEUE_ITEM, args, null);
++    }
++
++    /**
++     * Empties the songs put in the queue (Playing Next), the way the Clear button of the app's
++     * queue does; the rest of the album or playlist stays. Answered with how many were taken out.
++     */
++    private void clearQueue() {
++        boolean ordered = isOrderedBroadcast();
++        MediaSession session = AppleMusicCardPatch.getSession();
++        if (session == null) {
++            answer(ordered, QUEUE_RESULT_FAILED, "player not running");
++            return;
++        }
++        MediaController controller = session.getController();
++        int queued = countQueued(controller.getQueue(), controller.getPlaybackState());
++        if (queued == 0) {
++            answer(ordered, QUEUE_RESULT_QUEUED, "0 removed");
++            return;
++        }
++        awaitQueue(controller, ordered, current ->
++                countQueued(current, controller.getPlaybackState()) == 0 ? queued + " removed" : null);
++        Log.i(TAG, "Clearing " + queued + " songs from the queue");
++        controller.sendCommand(ACTION_CLEAR_QUEUE_SECTION, new Bundle(), null);
++    }
++
++    private interface QueueCheck {
++        /**
++         * What to answer once the queue is as asked, else null.
++         */
++        String done(List<MediaSession.QueueItem> queue);
++    }
++
++    /**
++     * Answers the request (kept open until then) once the queue passes the check, or that it was
++     * not seen after a while.
++     */
++    private void awaitQueue(MediaController controller, boolean ordered, QueueCheck check) {
++        PendingResult pending = goAsync();
++        boolean[] done = {false};
++        MediaController.Callback[] callback = {null};
++        Runnable[] poll = {null};
++        Runnable giveUp = () -> {
++            if (done[0]) {
++                return;
++            }
++            done[0] = true;
++            controller.unregisterCallback(callback[0]);
++            mainHandler.removeCallbacks(poll[0]);
++            Log.w(TAG, "The queue did not change as asked");
++            finish(pending, ordered, QUEUE_RESULT_NOT_SEEN, "not seen in the queue");
++        };
++        poll[0] = () -> {
++            if (done[0]) {
++                return;
++            }
++            List<MediaSession.QueueItem> queue = controller.getQueue();
++            String answer = queue == null ? null : check.done(queue);
++            if (answer == null) {
++                mainHandler.postDelayed(poll[0], QUEUE_POLL_MS);
++                return;
++            }
++            done[0] = true;
++            controller.unregisterCallback(callback[0]);
++            mainHandler.removeCallbacks(giveUp);
++            Log.i(TAG, "Queue changed: " + answer);
++            finish(pending, ordered, QUEUE_RESULT_QUEUED, answer);
++        };
++        callback[0] = new MediaController.Callback() {
++            @Override
++            public void onQueueChanged(List<MediaSession.QueueItem> queue) {
++                mainHandler.removeCallbacks(poll[0]);
++                poll[0].run();
++            }
++        };
++        controller.registerCallback(callback[0], mainHandler);
++        mainHandler.postDelayed(poll[0], QUEUE_POLL_MS);
++        mainHandler.postDelayed(giveUp, QUEUE_REMOVE_WAIT_MS);
++    }
++
++    /**
++     * The songs put in the queue (Playing Next) after the song that plays.
++     */
++    private static int countQueued(List<MediaSession.QueueItem> queue, PlaybackState state) {
++        int count = 0;
++        for (int i = playingIndex(queue, state) + 1; queue != null && i < queue.size(); i++) {
++            if (inQueueSection(queue.get(i))) {
++                count++;
++            }
++        }
++        return count;
++    }
++
++    private static int playingIndex(List<MediaSession.QueueItem> queue, PlaybackState state) {
++        long active = state == null ? -1 : state.getActiveQueueItemId();
++        for (int i = 0; queue != null && i < queue.size(); i++) {
++            if (queue.get(i).getQueueId() == active) {
++                return i;
++            }
++        }
++        return -1;
++    }
++
++    private static long queueIdOf(MediaSession.QueueItem item) {
++        Bundle extras = item.getDescription().getExtras();
++        return extras == null ? -1 : extras.getLong(METADATA_KEY_ITEM_QUEUE_ID, -1);
++    }
++
++    private static boolean inQueueSection(MediaSession.QueueItem item) {
++        Bundle extras = item.getDescription().getExtras();
++        return extras != null && extras.getBoolean(METADATA_KEY_IS_IN_QUEUE_SECTION, false);
++    }
++
++    /**
++     * Where the song went, counted from the song that plays: "+1 of 5" is right after it.
++     */
++    private static String placeOf(List<MediaSession.QueueItem> queue, PlaybackState state, String key) {
++        if (queue == null) {
++            return "";
++        }
++        int playing = -1;
++        long active = state == null ? -1 : state.getActiveQueueItemId();
++        for (int i = 0; i < queue.size(); i++) {
++            if (queue.get(i).getQueueId() == active) {
++                playing = i;
++                break;
++            }
++        }
++        // The first matching song after the one that plays.
++        int at = -1;
++        for (int i = playing + 1; i < queue.size() && !key.isEmpty(); i++) {
++            if (key.equals(matchKey(queue.get(i).getDescription().getTitle()))) {
++                at = i;
++                break;
++            }
++        }
++        return (at < 0 ? "?" : "+" + (at - playing)) + " of " + queue.size();
++    }
++
++    private static String matchKey(CharSequence text) {
++        return text == null ? "" : text.toString().toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
++    }
+ }

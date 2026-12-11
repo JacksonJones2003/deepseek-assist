@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DeepSeek Assist</string>
+    <string name="shortcut_ask">Ask DeepSeek</string>
+    <string name="shortcut_ask_long">Ask DeepSeek by voice</string>
+    <string name="shortcut_type">Type to DeepSeek</string>
+    <string name="shortcut_type_long">Open DeepSeek Assist with the keyboard</string>
+    <string name="greeting">Hi! How can I help you today?</string>
+    <string name="hint_ask">Ask DeepSeek</string>
+    <string name="listening">Listening…</string>
+    <string name="thinking">Thinking…</string>
+    <string name="notif_channel">Floating pill</string>
+    <string name="notif_title">DeepSeek Assist is ready</string>
+    <string name="notif_text">Tap to open the assistant</string>
+    <string name="notif_hide">Hide pill</string>
+    <string name="accessibility_desc">Presses Play in your music app when DeepSeek Assist starts a song.</string>
+</resources>
